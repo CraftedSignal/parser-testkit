@@ -10,11 +10,12 @@ Requires Python 3.9 or newer. No packages to install.
 python3 scripts/verify_contract.py --root /path/to/checkout --manifest .github/parser-contract.json
 ```
 
-A version 1 JSON manifest contains:
+A version 2 JSON manifest contains:
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
+  "go_modules": ["go.mod", "tools/generator/go.mod"],
   "language": "example",
   "evidence_files": {"truth_test.go": "<64 lowercase hex SHA-256 characters>"},
   "capabilities": [{
@@ -28,6 +29,8 @@ A version 1 JSON manifest contains:
   "fuzz_targets": ["FuzzTruth"]
 }
 ```
+
+`go_modules` is a required nonempty array of unique normalized checkout-relative `go.mod` paths, including root `go.mod`. It must exactly match regular module files discovered without following symlink directories. Only `.git` and `vendor` directories are excluded, at any depth; hidden tool modules count. Encountered symlink `go.mod` files and declared paths with symlink components are rejected. Added modules require declarations; removed modules require removing stale declarations. Inventory failures report sorted missing and stale paths and emit no outputs. This enforces explicit module review; it does not inspect workflow YAML or prove that CI ran commands for every module. It never runs Go or parses dependencies. This revision requires schema 2; schema 1 consumers can retain their previously reviewed immutable toolkit commit until upgraded.
 
 Statuses are `supported`, `partial`, `unsupported`, `unspecified`. Evidence kinds are `semantic`, `shape`, `syntax`, `robustness`, or `none` alone. IDs are unique ASCII identifiers allowing dots and hyphens. Evidence paths must be listed in `evidence_files`; all listed files must have exact hashes. Paths must be normalized, relative, contained regular files without symlink components. Every Go `_test.go` evidence symbol must name a real top-level function, including helper functions. Comments and string examples are ignored. Documentation symbols are descriptive prose. Fuzz targets are unique `Fuzz…` names that exist as functions in checkout test sources. Source validation checks presence, not compilation or execution.
 

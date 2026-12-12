@@ -14,6 +14,10 @@ The shared collector preserves the bounded mutation cache, seed/failure corpus a
 
 Each parser gains concise agent instructions: evidence before new coverage, preserve binding identity/provenance/completeness, classify oracle strength, one scoped owner/review/final validation, and no new audit solely because prior tests passed. Existing production fixes remain in place; speculative rewrites are excluded.
 
+## Schema 2 module inventory safeguard
+
+The verifier requires `go_modules`: unique normalized relative `go.mod` paths including root `go.mod`, exactly matching regular repository module files. Discovery uses `os.walk` without following symlink directories, excludes only `.git` and `vendor` directories, counts hidden modules and rejects encountered symlink `go.mod` files. Declared files reuse contained-path validation. Missing or stale declarations fail before action outputs. This makes module additions and removals require explicit review, addressing nested modules omitted by root `go test ./...`. It does not infer workflow coverage, execute Go, or parse dependencies. Consumers upgrade manifests and immutable action pins together; existing schema 1 consumers retain the old immutable commit until rollout. Existing anchor and fuzz validation remains required.
+
 ## Constraints and acceptance
 
 No parser grammar/API changes, no semantic evaluator replacement, no branch-protection changes, no automated issue/comment/commit bot. Preserve all existing required checks, resource bounds, action pins, cache limits (4096 files/32 MiB), failure retention and scheduled target coverage. Toolkit tests must exercise wrong/missing anchors, source drift, traversal/symlinks, success, minimized failure, no-reproducer failure and deduplication. All six contract manifests must validate, actionlint must pass, hosted required checks must pass before manual merges, and hosted fuzz smoke runs must produce actionable reports. Source and reports contain no absolute local worktree paths.
