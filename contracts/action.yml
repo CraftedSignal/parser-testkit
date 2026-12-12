@@ -1,0 +1,23 @@
+name: Verify parser contract anchors
+description: Check manifest shape, hashed evidence anchors and fuzz target inventory without running parser tests.
+inputs:
+  manifest:
+    description: Checkout-relative parser contract manifest.
+    required: false
+    default: .github/parser-contract.json
+outputs:
+  fuzz-targets:
+    description: Validated fuzz target inventory as a compact JSON array.
+    value: ${{ steps.verify.outputs.fuzz-targets }}
+runs:
+  using: composite
+  steps:
+    - id: verify
+      shell: bash
+      env:
+        PARSER_CONTRACT_MANIFEST: ${{ inputs.manifest }}
+      run: |
+        python3 "$GITHUB_ACTION_PATH/../scripts/verify_contract.py" \
+          --root "$GITHUB_WORKSPACE" \
+          --manifest "$PARSER_CONTRACT_MANIFEST" \
+          --github-output "$GITHUB_OUTPUT"

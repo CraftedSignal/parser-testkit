@@ -1,0 +1,97 @@
+# Parser testkit
+
+Small Python standard-library tools for CraftedSignal parser repositories. Each language owns its grammar, semantic tests and oracle. This toolkit verifies source anchors and collects native Go fuzz evidence; it does not certify language conformance or execute parser tests.
+
+Requires Python 3.9 or newer. No packages to install.
+
+## Contract anchors
+
+```sh
+python3 scripts/verify_contract.py --root /path/to/checkout --manifest .github/parser-contract.json
+```
+
+A version 1 JSON manifest contains:
+
+```json
+{
+  "schema_version": 1,
+  "language": "example",
+  "evidence_files": {"truth_test.go": "<64 lowercase hex SHA-256 characters>"},
+  "capabilities": [{
+    "id": "example.truth",
+    "contract": "A bounded language-specific claim.",
+    "declared_status": "partial",
+    "evidence_strength": ["semantic"],
+    "evidence": [{"path": "truth_test.go", "symbol": "TestTruth", "what_it_asserts": "Independent expected truth values."}],
+    "remaining_gap": "No vendor execution comparison."
+  }],
+  "fuzz_targets": ["FuzzTruth"]
+}
+```
+
+Statuses are `supported`, `partial`, `unsupported`, `unspecified`. Evidence kinds are `semantic`, `shape`, `syntax`, `robustness`, or `none` alone. IDs are unique ASCII identifiers allowing dots and hyphens. Evidence paths must be listed in `evidence_files`; all listed files must have exact hashes. Paths must be normalized, relative, contained regular files without symlink components. Every Go `_test.go` evidence symbol must name a real top-level function, including helper functions. Comments and string examples are ignored. Documentation symbols are descriptive prose. Fuzz targets are unique `Fuzz…` names that exist as functions in checkout test sources. Source validation checks presence, not compilation or execution.
+
+The composite action exposes `fuzz-targets`, a compact JSON array for a downstream job matrix, only after validation succeeds. Optional CLI `--github-output PATH` writes the same output. Pin this repository's actions to a reviewed full commit SHA:
+
+```yaml
+- id: contracts
+  uses: CraftedSignal/parser-testkit/contracts@<full-commit-sha>
+  with:
+    manifest: .github/parser-contract.json
+```
+
+## Fuzz artifacts
+
+Run your existing bounded native Go fuzz command, retain its raw log and exit code, and let the original step fail when the command fails. Call collection with `if: always()` so failed and skipped runs remain visible:
+
+```yaml
+- if: always()
+  uses: CraftedSignal/parser-testkit/fuzz-report@<full-commit-sha>
+  with:
+    target: ${{ matrix.target }}
+    corpus: .fuzz-cache/${{ matrix.target }}
+    artifact: fuzz-artifacts/${{ matrix.target }}
+    log: fuzz-logs/${{ matrix.target }}.log
+    exit-code: ${{ steps.mutation.outputs.exit-code }}
+```
+
+Action inputs enter shell commands through environment variables. Both actions use `GITHUB_WORKSPACE` as the checkout. The collector itself never suppresses a failing mutation step. Artifact upload and cache actions remain the caller's responsibility and should also run on failure.
+
+```sh
+python3 scripts/fuzz_report.py collect \
+  --target FuzzTruth --corpus .fuzz-cache/FuzzTruth \
+  --artifact fuzz-artifacts/FuzzTruth --log fuzz-logs/FuzzTruth.log \
+  --exit-code 1 --root /path/to/checkout
+```
+
+`--corpus` is one target's mutable cache. Collection prunes it in place to the newest 4096 regular files fitting within 32 MiB (mtime descending, relative name breaks ties), then copies retained files to `artifact/cache/TARGET/`. Files that do not fit are deleted from the cache. It copies all regular files from `checkout/testdata/fuzz/TARGET/` to the same relative artifact location, independently of the cache cap, preserving checked-in and failing inputs. Symlink files/directories inside corpora are ignored; explicit symlink path components are rejected. Local CLI path arguments must be canonical and symlink-free; on macOS, resolve `/tmp` and `/var` aliases to their real paths before invoking the collector. Artifact and corpus paths must not overlap. On retry it replaces only its own target cache, target testdata, raw log and report outputs.
+
+Artifacts include raw `fuzz.log` when present and `report.json`. The version 1 report records GitHub repository/revision/run URL, actual `go version` output when available (otherwise null), target, numeric exit code (or null), log presence, corpus counts/bytes, and verified reproducers. Reproducers contain artifact-relative paths, file SHA-256, target-scoped stable fingerprint and an exact Go replay command. Fingerprints are SHA-256 of ASCII target, a NUL separator, and corpus file bytes. Repeated inputs group across runs without using repository or revision in their fingerprint.
+
+Outcomes:
+
+- `success`: mutation exit code zero and raw log present.
+- `counterexample`: nonzero exit with a verified native reported input.
+- `failure_without_reproducer`: nonzero exit without a verified input, including deadlines, panics or build failures.
+- `not_run`: empty exit code, including when an earlier workflow step prevented mutation.
+- `collection_error`: zero exit code but missing log; the collector writes the report and exits nonzero.
+
+Only exact native `Failing input written to testdata/fuzz/TARGET/HEX` or `--- FAIL: TARGET/HEX (...)` diagnostics identify inputs. The target must match exactly, HEX must be lowercase hex of length 16–64, and the regular nonsymlink file must exist beneath the checkout's target corpus. Replay suggestions, unrelated targets and ordinary seeds are not evidence of failure. No parser code is executed during collection; `go version` is the only external command.
+
+## Group downloaded reports
+
+Keep each downloaded report beside its artifact tree:
+
+```sh
+python3 scripts/fuzz_report.py summarize downloaded/run-a/report.json downloaded/run-b/report.json
+```
+
+The JSON result groups verified corpus fingerprints, retains repository/revision/run metadata for every report occurrence, and separately lists failures without reproducers (including collection errors). Before grouping it verifies every artifact file, SHA-256 and fingerprint. Successful and skipped runs are counted. This command only reads data; it does not replay inputs, judge parser semantics, create issues or invoke tools.
+
+## Development
+
+```sh
+python3 -m unittest discover -s tests -v
+```
+
+CI has read-only contents access. This toolkit uses the MIT license; consuming parser repositories retain their own licenses.

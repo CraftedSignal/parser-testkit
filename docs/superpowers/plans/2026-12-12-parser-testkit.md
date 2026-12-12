@@ -1,0 +1,27 @@
+# Parser Testkit Implementation Plan
+
+> **For agentic workers:** Use the assigned bounded task ownership; preserve concurrent edits.
+
+**Goal:** Ship one tested reporting/contract implementation to all six OSS parsers.
+**Architecture:** Python standard library toolkit with two immutable-pinned composite actions; per-language evidence manifests and existing semantic tests remain in parser repositories.
+**Tech Stack:** Python 3, GitHub Actions, Go native fuzz artifacts.
+**Spec:** ../specs/2026-12-12-parser-testkit-design.md
+
+## Global Constraints
+
+Preserve existing parser APIs, checks, pins and budgets. No new oracle family without an uncovered contract. 4096 files/32 MiB cache cap. Failures always retain their failing status. No admin bypass or auto-merge.
+
+## Review Focus
+
+- Missing/changed source anchors fail manifest verification.
+- Symlinks and traversal never leak files outside the checkout/cache.
+- Timeout/build failures without input remain failures, with raw logs.
+- Repeated input bytes yield stable target-scoped fingerprints across runs.
+- Required protected checks include manifest validation and existing checks remain intact.
+
+## Tasks
+
+- [ ] Toolkit worker: implement `scripts/verify_contract.py` and `scripts/fuzz_report.py`, composite `contracts/action.yml` and `fuzz-report/action.yml`, tests, README, MIT license and readonly CI. Contract schema is schema_version/language/evidence_files/capabilities/fuzz_targets. Collector CLI is `collect --target --corpus --artifact --log --exit-code [value] --root [checkout]`; `summarize REPORT...` deduplicates. No remote publication before parent review.
+- [ ] Contract worker: port existing `.Codex/parser-capabilities.json` rows into each fresh worktree `.github/parser-contract.json`, removing local snapshot/worktree fields, preserving bounded claims/limitations, refreshing source hashes, adding actual fuzz target names. Add concise `AGENTS.md` engineering rules. Own only those two files per parser.
+- [ ] Parent: integrate contract action into one existing protected Go job per parser; replace inline collectors with common pinned action and log/exit capture; update FUZZING docs. Review toolkit and manifests once. Publish tested toolkit, resolve immutable action SHA, verify all manifests/actionlint locally. Submit six PRs and manually merge only all intended jobs succeed. Run hosted fuzz smoke, check reports and refresh local evidence index only for changed anchors.
+- [ ] Completion: confirm all seven repositories published/merged, six reports usable, source evidence verifier passes, and record any actual unresolved failures. Stop this round.
