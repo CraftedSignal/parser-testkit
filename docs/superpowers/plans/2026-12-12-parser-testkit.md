@@ -30,3 +30,8 @@ Preserve existing parser APIs, checks, pins and budgets. No new oracle family wi
 ## Schema 2 inventory follow-up
 
 Require an exact `go_modules` inventory, including root and hidden nested modules, with normalized relative paths and existing contained-path checks. Discover regular `go.mod` files via `os.walk` without following symlink directories; exclude only `.git` and `vendor` directories and reject encountered symlink module files. Test missing/stale/duplicate/malformed/traversal/symlink declarations, nested and hidden module additions, ignored trees, and no outputs on failure. Preserve anchor and fuzz validation. Upgrade consumer manifests with immutable pins after toolkit review and CI. This requires explicit module review, not proof of CI execution; no workflow inference, Go execution, or dependency parser is added.
+
+
+## Counterexample scope follow-up
+
+Keep collected report schema 1 and target+NUL+bytes fingerprints unchanged. Summary output schema 2 groups verified inputs within explicit stripped/casefolded repository scopes across revisions/runs; unknown ownership isolates each distinct resolved report with a first-seen 1-based report index. Preserve original occurrence metadata and all artifact/outcome validation; reject repository metadata other than string/null. Synthetic same-target/bytes fixtures cover cross-repository separation, reruns/aliases, unknown/repeated reports, target isolation, malformed metadata and tamper controls. This corrects a generic summary grouping contract; it does not demonstrate a query-triggered parser failure or a collision among current language-prefixed hosted targets. No collector, action, contract, dependency or consumer pin changes.

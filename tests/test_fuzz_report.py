@@ -175,10 +175,12 @@ class FuzzReportTests(unittest.TestCase):
 
     def test_summary_deduplicates_verified_bytes_and_keeps_unclassified_failures(self):
         self.failing()
-        self.collect()
+        with patch.dict(os.environ, {'GITHUB_REPOSITORY': 'CraftedSignal/p'}):
+            self.collect()
         first = Path(self.args.artifact) / 'report.json'
         self.args.artifact = str(self.root / 'second')
-        self.collect()
+        with patch.dict(os.environ, {'GITHUB_REPOSITORY': 'CraftedSignal/p'}):
+            self.collect()
         second = Path(self.args.artifact) / 'report.json'
         self.log.write_text('panic: no reproducer')
         self.args.artifact = str(self.root / 'third')
@@ -190,6 +192,91 @@ class FuzzReportTests(unittest.TestCase):
         self.assertEqual(len(summary['failures_without_reproducer']), 1)
         (second.parent / 'testdata/fuzz/FuzzTruth/0123456789abcdef').write_bytes(b'tampered')
         with self.assertRaisesRegex(ValueError, 'hash'): self.tool.summarize([second])
+
+
+    def summary_fixture(self, directory, repository, target='FuzzParser', revision='abc', run_url='run-1'):
+        # Synthetic native corpus evidence; this does not execute or establish a parser failure.
+        data = b'go test fuzz v1\nstring("bad")\n'
+        relative = f'testdata/fuzz/{target}/0123456789abcdef'
+        artifact = self.root / directory
+        source = artifact / relative
+        source.parent.mkdir(parents=True)
+        source.write_bytes(data)
+        report = {'schema_version': 1, 'repository': repository, 'revision': revision,
+                  'run_url': run_url, 'target': target, 'exit_code': 1,
+                  'outcome': 'counterexample', 'reproducers': [
+                      {'path': relative, 'sha256': hashlib.sha256(data).hexdigest(),
+                       'fingerprint': hashlib.sha256(target.encode('ascii') + b'\0' + data).hexdigest()}]}
+        path = artifact / 'report.json'
+        path.write_text(json.dumps(report))
+        return path
+
+    def test_summary_separates_same_target_and_bytes_in_different_repositories(self):
+        first = self.summary_fixture('kql', 'CraftedSignal/kql-parser')
+        second = self.summary_fixture('fql', 'CraftedSignal/fql-parser')
+        summary = self.tool.summarize([first, second])
+        self.assertEqual(len(summary['counterexamples']), 2)
+        self.assertEqual(summary['schema_version'], 2)
+        groups = summary['counterexamples']
+        self.assertEqual(groups[0]['fingerprint'], groups[1]['fingerprint'])
+        self.assertEqual([group['scope'] for group in groups], [
+            {'kind': 'repository', 'repository': 'craftedsignal/fql-parser'},
+            {'kind': 'repository', 'repository': 'craftedsignal/kql-parser'}])
+        self.assertEqual([len(group['occurrences']) for group in groups], [1, 1])
+
+    def test_summary_groups_repository_aliases_across_revisions_and_runs(self):
+        first = self.summary_fixture('first', ' CraftedSignal/KQL-parser ', revision='a', run_url='run-a')
+        second = self.summary_fixture('second', 'craftedsignal/kql-PARSER', revision='b', run_url='run-b')
+        summary = self.tool.summarize([first, second])
+        self.assertEqual(len(summary['counterexamples']), 1)
+        group = summary['counterexamples'][0]
+        self.assertEqual(group['scope'], {'kind': 'repository', 'repository': 'craftedsignal/kql-parser'})
+        self.assertEqual([(item['repository'], item['revision'], item['run_url']) for item in group['occurrences']],
+                         [(' CraftedSignal/KQL-parser ', 'a', 'run-a'),
+                          ('craftedsignal/kql-PARSER', 'b', 'run-b')])
+        self.assertEqual(summary, self.tool.summarize([first, second]))
+
+    def test_summary_isolates_unknown_repositories_by_report(self):
+        paths = [self.summary_fixture(str(index), repository)
+                 for index, repository in enumerate((None, '', ' \t'))]
+        summary = self.tool.summarize(paths)
+        self.assertEqual(len(summary['counterexamples']), 3)
+        self.assertEqual([group['scope'] for group in summary['counterexamples']],
+                         [{'kind': 'report', 'report_index': index} for index in (1, 2, 3)])
+        self.assertEqual([group['occurrences'][0]['repository'] for group in summary['counterexamples']],
+                         [None, '', ' \t'])
+        self.assertNotIn(str(self.root), json.dumps(summary))
+
+    def test_summary_repeated_resolved_report_reuses_first_seen_index(self):
+        known = self.summary_fixture('known', 'CraftedSignal/kql-parser')
+        unknown = self.summary_fixture('unknown', None)
+        alias = unknown.parent / '..' / 'unknown' / 'report.json'
+        summary = self.tool.summarize([known, unknown, alias])
+        report_groups = [group for group in summary['counterexamples'] if group['scope']['kind'] == 'report']
+        self.assertEqual(len(report_groups), 1)
+        self.assertEqual(report_groups[0]['scope'], {'kind': 'report', 'report_index': 2})
+        self.assertEqual(len(report_groups[0]['occurrences']), 2)
+
+    def test_summary_keeps_targets_separate_in_same_repository(self):
+        first = self.summary_fixture('first', 'CraftedSignal/p', target='FuzzFirst')
+        second = self.summary_fixture('second', 'CraftedSignal/p', target='FuzzSecond')
+        groups = self.tool.summarize([first, second])['counterexamples']
+        self.assertEqual(len(groups), 2)
+        self.assertNotEqual(groups[0]['fingerprint'], groups[1]['fingerprint'])
+        self.assertTrue(all(group['scope'] == {'kind': 'repository', 'repository': 'craftedsignal/p'}
+                            for group in groups))
+
+    def test_summary_rejects_malformed_repository_metadata_without_cli_output(self):
+        for index, repository in enumerate(({}, [], 42, True)):
+            with self.subTest(repository=repository):
+                path = self.summary_fixture(str(index), repository)
+                with self.assertRaisesRegex(ValueError, 'repository'):
+                    self.tool.summarize([path])
+                result = subprocess.run([sys.executable, str(SCRIPT), 'summarize', str(path)],
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, '')
+                self.assertIn('repository', result.stderr)
 
 
 if __name__ == '__main__': unittest.main()
