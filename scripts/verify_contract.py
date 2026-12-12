@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
 import sys
@@ -37,6 +38,46 @@ def contained(root, relative):
     return result
 
 
+def verify_go_modules(root, modules):
+    """Require exact review of repository-owned Go modules, without running Go."""
+    require(isinstance(modules, list) and bool(modules), 'go_modules must be a nonempty array')
+    declared = set()
+    for relative in modules:
+        text(relative, 'go_modules path')
+        path = PurePosixPath(relative)
+        require(not path.is_absolute() and '\\' not in relative and
+                all(part not in ('', '.', '..') for part in relative.split('/')) and
+                path.name == 'go.mod', 'go_modules paths must be normalized relative go.mod paths')
+        require(relative not in declared, f'duplicate go_modules path: {relative}')
+        declared.add(relative)
+    require('go.mod' in declared, 'go_modules must include root go.mod')
+
+    discovered = set()
+
+    def walk_error(error):
+        raise error
+
+    for directory, dirs, files in os.walk(root, followlinks=False, onerror=walk_error):
+        dirs[:] = [name for name in dirs if name not in {'.git', 'vendor'}]
+        if 'go.mod' not in files:
+            continue
+        path = Path(directory) / 'go.mod'
+        relative = path.relative_to(root).as_posix()
+        require(not path.is_symlink(), f'symlink go.mod forbidden: {relative}')
+        if path.is_file():
+            discovered.add(relative)
+    missing = sorted(discovered - declared)
+    stale = sorted(declared - discovered)
+    differences = []
+    if missing:
+        differences.append('missing declarations: ' + ', '.join(missing))
+    if stale:
+        differences.append('stale declarations: ' + ', '.join(stale))
+    require(not differences, 'go_modules inventory mismatch; ' + '; '.join(differences))
+    for relative in modules:
+        contained(root, relative)
+
+
 def go_functions(source):
     # Strip comments and literals so examples and commented code cannot be anchors.
     source = re.sub(r'//[^\n]*|/\*[\s\S]*?\*/|`[^`]*`|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'',
@@ -50,7 +91,8 @@ def verify(root, manifest):
     require(not manifest.is_symlink(), 'symlink manifest forbidden')
     data = json.loads(manifest.read_text())
     require(isinstance(data, dict), 'manifest must be an object')
-    require(type(data.get('schema_version')) is int and data['schema_version'] == 1, 'schema_version must be 1')
+    require(type(data.get('schema_version')) is int and data['schema_version'] == 2, 'schema_version must be 2')
+    verify_go_modules(root, data.get('go_modules'))
     text(data.get('language'), 'language')
     files = data.get('evidence_files')
     require(isinstance(files, dict) and bool(files), 'evidence_files must be a nonempty object')

@@ -25,7 +25,8 @@ class ContractTests(unittest.TestCase):
         self.source = self.root / 'truth_test.go'
         self.source.write_text('package p\nfunc TestTruth(t *testing.T) {}\nfunc helper() {}\nfunc FuzzTruth(f *testing.F) {}\n')
         (self.root / 'README.md').write_text('Claims and limitations')
-        self.manifest = {'schema_version': 1, 'language': 'p',
+        (self.root / 'go.mod').write_text('module p\n')
+        self.manifest = {'schema_version': 2, 'go_modules': ['go.mod'], 'language': 'p',
                          'evidence_files': {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
                                             for p in (self.source, self.root / 'README.md')},
                          'capabilities': [{'id': 'p.truth', 'contract': 'Preserve truth',
@@ -59,6 +60,98 @@ class ContractTests(unittest.TestCase):
         result = subprocess.run(command, capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(output.exists())
+
+    def module(self, relative):
+        path = self.root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('module nested\n')
+        return path
+
+    def test_undeclared_nested_and_hidden_modules(self):
+        self.module('generator/go.mod')
+        self.module('.tools/go.mod')
+        with self.assertRaisesRegex(ValueError, r'missing declarations: .tools/go.mod, generator/go.mod'):
+            self.verify()
+        self.manifest['go_modules'] += ['generator/go.mod', '.tools/go.mod']
+        self.assertEqual(self.verify()['capabilities'], 1)
+
+    def test_stale_module_declarations(self):
+        self.manifest['go_modules'] += ['removed/go.mod', 'old/go.mod']
+        with self.assertRaisesRegex(ValueError, r'stale declarations: old/go.mod, removed/go.mod'):
+            self.verify()
+
+    def test_required_unique_normalized_module_declarations(self):
+        variants = [None, [], 'go.mod', ['go.mod', 'go.mod'], ['nested/go.mod'],
+                    ['go.mod', 1], ['go.mod', 'go.sum'], ['go.mod', '../go.mod'],
+                    ['go.mod', '/go.mod'], ['go.mod', './go.mod'],
+                    ['go.mod', 'a//go.mod'], ['go.mod', 'a/../go.mod'],
+                    ['go.mod', 'a\\go.mod']]
+        for value in variants:
+            with self.subTest(value=value):
+                self.manifest['go_modules'] = value
+                with self.assertRaises(ValueError):
+                    self.verify()
+        del self.manifest['go_modules']
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_old_schema_requires_immutable_old_verifier(self):
+        self.manifest['schema_version'] = 1
+        with self.assertRaisesRegex(ValueError, 'schema_version must be 2'):
+            self.verify()
+
+    def test_only_git_and_vendor_directories_are_excluded(self):
+        for relative in ['vendor/example/go.mod', '.git/worktrees/go.mod',
+                         'nested/vendor/example/go.mod', 'nested/.git/go.mod']:
+            self.module(relative)
+        self.assertEqual(self.verify()['capabilities'], 1)
+        self.module('testdata/go.mod')
+        with self.assertRaisesRegex(ValueError, 'missing declarations: testdata/go.mod'):
+            self.verify()
+
+    def test_symlink_module_files_are_rejected_even_when_undeclared(self):
+        (self.root / 'nested').mkdir()
+        (self.root / 'nested/go.mod').symlink_to(self.root / 'go.mod')
+        with self.assertRaisesRegex(ValueError, 'symlink.*nested/go.mod'):
+            self.verify()
+        self.manifest['go_modules'].append('nested/go.mod')
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_symlink_directories_are_not_followed_or_valid_declarations(self):
+        with tempfile.TemporaryDirectory() as external:
+            (Path(external) / 'go.mod').write_text('module external\n')
+            (self.root / 'linked').symlink_to(external, target_is_directory=True)
+            self.assertEqual(self.verify()['capabilities'], 1)
+            self.manifest['go_modules'].append('linked/go.mod')
+            with self.assertRaises(ValueError):
+                self.verify()
+
+    def test_directory_named_go_mod_is_not_a_module(self):
+        (self.root / 'nested/go.mod').mkdir(parents=True)
+        self.assertEqual(self.verify()['capabilities'], 1)
+        self.manifest['go_modules'].append('nested/go.mod')
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_module_failure_emits_no_outputs(self):
+        self.module('generator/go.mod')
+        (self.root / 'contract.json').write_text(json.dumps(self.manifest))
+        output = self.root / 'outputs'
+        command = [sys.executable, str(SCRIPT), '--root', str(self.root),
+                   '--manifest', 'contract.json', '--github-output', str(output)]
+        for existing in (False, True):
+            with self.subTest(existing=existing):
+                if existing:
+                    output.write_text('prior=value\n')
+                result = subprocess.run(command, capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('generator/go.mod', result.stderr)
+                self.assertEqual(result.stdout, '')
+                if existing:
+                    self.assertEqual(output.read_text(), 'prior=value\n')
+                else:
+                    self.assertFalse(output.exists())
 
     def test_hash_drift(self):
         self.source.write_text(self.source.read_text() + '// drift\n')

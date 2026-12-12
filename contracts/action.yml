@@ -1,5 +1,5 @@
 name: Verify parser contract anchors
-description: Check manifest shape, hashed evidence anchors and fuzz target inventory without running parser tests.
+description: Check schema 2 module inventory, hashed evidence anchors and fuzz targets; does not prove CI execution or run parser tests.
 inputs:
   manifest:
     description: Checkout-relative parser contract manifest.
