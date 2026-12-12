@@ -165,13 +165,24 @@ def collect(args):
 
 def summarize(paths):
     groups = {}
+    report_indices = {}
     failures = []
     not_run = success = 0
     for report_path in paths:
         report_path = safe_path(report_path)
+        report_index = report_indices.setdefault(report_path, len(report_indices) + 1)
         report = json.loads(report_path.read_text())
         require(isinstance(report, dict) and type(report.get('schema_version')) is int and report['schema_version'] == 1,
                 'unsupported report schema')
+        repository = report.get('repository')
+        require(repository is None or isinstance(repository, str), 'invalid report repository')
+        normalized_repository = repository.strip().casefold() if repository is not None else ''
+        if normalized_repository:
+            scope = {'kind': 'repository', 'repository': normalized_repository}
+            scope_key = ('repository', normalized_repository)
+        else:
+            scope = {'kind': 'report', 'report_index': report_index}
+            scope_key = ('report', report_index)
         target = report.get('target')
         require(isinstance(target, str) and TARGET.fullmatch(target), 'invalid report target')
         outcome = report.get('outcome')
@@ -192,7 +203,7 @@ def summarize(paths):
             require(hashlib.sha256(data).hexdigest() == reproducer.get('sha256'), 'reproducer hash mismatch')
             key = fingerprint(target, data)
             require(key == reproducer.get('fingerprint'), 'reproducer fingerprint mismatch')
-            group = groups.setdefault(key, {'fingerprint': key, 'target': target,
+            group = groups.setdefault((*scope_key, key), {'scope': scope, 'fingerprint': key, 'target': target,
                                             'sha256': reproducer['sha256'], 'occurrences': []})
             entry = {**occurrence, 'path': relative}
             if key not in seen_fingerprints:
@@ -204,7 +215,7 @@ def summarize(paths):
             not_run += 1
         elif outcome == 'success':
             success += 1
-    return {'schema_version': 1, 'counterexamples': [groups[key] for key in sorted(groups)],
+    return {'schema_version': 2, 'counterexamples': [groups[key] for key in sorted(groups)],
             'failures_without_reproducer': failures, 'successful_runs': success, 'not_run': not_run}
 
 
