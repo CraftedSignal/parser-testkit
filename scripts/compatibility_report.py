@@ -63,24 +63,34 @@ def run(args):
     manifest_path = relative_path(root, args.manifest)
     results_path = relative_path(root, args.results)
     output = relative_path(root, args.output)
-    require(manifest_path.is_file() and results_path.is_file(), 'input missing')
+    require(manifest_path.is_file(), 'manifest missing')
     require(output not in (manifest_path, results_path) and
-            not (output.exists() and any(output.samefile(p) for p in (manifest_path, results_path))),
+            not (output.exists() and any(p.exists() and output.samefile(p) for p in (manifest_path, results_path))),
             'output overlaps input')
     raw_manifest = manifest_path.read_bytes()
     manifest = read_json(raw_manifest)
     require(isinstance(manifest, dict) and type(manifest.get('schema_version')) is int
             and manifest['schema_version'] == 1 and string(manifest.get('language')), 'invalid manifest')
-    revision = manifest.get('parser_revision')
+    sources = manifest.get('source_files')
+    require(isinstance(sources, dict) and sources, 'source files missing')
+    source_paths = {}
+    for name in sources:
+        source = relative_path(root, name)
+        require(output != source and not (output.exists() and source.exists() and output.samefile(source)),
+                'output overlaps source')
+        source_paths[name] = source
+    # Once every protected path is known safe, a failed run cannot leave an old green report.
+    if output.exists():
+        require(output.is_file(), 'output must be a file')
+        output.unlink()
+    require(results_path.is_file(), 'results missing')
+    revision = args.revision
     require(isinstance(revision, str) and REV.fullmatch(revision), 'invalid revision')
     head = subprocess.run(['git', '-C', str(root), 'rev-parse', 'HEAD'], capture_output=True, text=True)
     require(head.returncode == 0 and head.stdout.strip() == revision, 'checkout revision mismatch')
-    sources = manifest.get('source_files')
-    require(isinstance(sources, dict) and sources, 'source files missing')
     for name, sha in sources.items():
-        source = relative_path(root, name)
-        require(source.is_file() and output != source and
-                not (output.exists() and output.samefile(source)), 'output overlaps source or source missing')
+        source = source_paths[name]
+        require(source.is_file(), 'source missing')
         require(isinstance(sha, str) and SHA.fullmatch(sha) and digest(source.read_bytes()) == sha,
                 'source hash mismatch')
     cases = manifest.get('cases')
@@ -101,7 +111,8 @@ def run(args):
         apis = case.get('apis')
         require(strings(apis) and apis and len(apis) == len(set(apis)), 'invalid APIs')
         if case['classification'] == 'control':
-            require(string(case.get('classification_evidence')) and strings(case.get('expected_errors')),
+            require(string(case.get('classification_evidence')) and strings(case.get('expected_errors')) and
+                    type(case.get('expected_expression_incomplete')) is bool,
                     'control requires classification evidence and expected errors')
         by_id[cid] = case
         for api in apis:
@@ -144,7 +155,9 @@ def run(args):
             categories['semantics_unverified'].add(cid)
         if (row['internal_failure'] or case['classification'] == 'unresolved' or
                 case['provenance'] == 'unresolved' or row['consumption'] != 'verified' or
-                cid in categories['semantics_unverified'] or row['expression_incomplete'] or
+                cid in categories['semantics_unverified'] or
+                (row['expression_incomplete'] != case['expected_expression_incomplete']
+                 if control else row['expression_incomplete']) or
                 (row['errors'] != case['expected_errors'] if control else bool(row['errors']))):
             failures.add(cid)
     integrity = not categories['internal_failures']
@@ -164,7 +177,7 @@ def run(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ('root', 'manifest', 'results', 'output'):
+    for name in ('root', 'manifest', 'results', 'output', 'revision'):
         parser.add_argument('--' + name, required=True)
     parser.add_argument('--gate', choices=('inventory', 'strict'), required=True)
     args = parser.parse_args()
