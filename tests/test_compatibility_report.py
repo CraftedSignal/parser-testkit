@@ -201,5 +201,129 @@ class CompatibilityReportTests(unittest.TestCase):
         self.assertEqual(self.source.read_text(), '["a", "a"]')
 
 
+class SchemaUnknownTests(unittest.TestCase):
+    setUp = CompatibilityReportTests.setUp
+    run_report = CompatibilityReportTests.run_report
+
+    def prepare(self):
+        review = self.root / 'review.txt'
+        review.write_text('Independently reviewed expected extraction')
+        self.manifest['source_files']['review.txt'] = digest(review.read_bytes())
+        raw = {'predicates': [{'owner': 'events', 'field': 'status', 'operator': '=', 'value': 200}],
+               'boolean': 'AND', 'output_schema': None}
+        unknown = {'kind': 'output_schema', 'raw_pointer': '/output_schema',
+                   'source_span': {'start': 0, 'end': 1, 'unit': 'utf8_bytes'}, 'scope_id': 'events'}
+        self.manifest['cases'][0]['schema_unknown_expectations'] = {
+            'parse': {'expectation_id': 'independent-1', 'review_evidence_ref': 'review.txt',
+                      'expected_raw_result': raw, 'unknowns': [unknown]}}
+        self.manifest['cases'][0]['provenance'] = 'verified'
+        self.results[0].update(raw_result=json.loads(json.dumps(raw)), expression_incomplete=True,
+                               errors=[], internal_failure=False, consumption='verified', correctness='verified',
+                               expectation_id='independent-1', evidence_refs=['review.txt'],
+                               schema_unknowns=[dict(unknown)])
+
+    def test_explicit_independent_catalog_unknown_can_qualify(self):
+        self.prepare()
+        p, report = self.run_report()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertTrue(report['support_complete'])
+        self.assertEqual(report['incomplete_cases'], 1)
+        self.assertEqual(report['schema_unknown_cases'], 1)
+        self.assertEqual(report['qualified_schema_unknown_cases'], 1)
+        self.assertEqual(report['schema_unknown_debt_cases'], 0)
+
+    def test_lost_extraction_never_qualifies(self):
+        for field, value in (('predicates', []), ('boolean', 'OR'),
+                             ('predicates', [{'owner': 'other'}]),
+                             ('predicates', [{'owner': 'events', 'field': 'status', 'operator': '=', 'value': 201}])):
+            with self.subTest(field=field, value=value):
+                self.prepare()
+                self.results[0]['raw_result'][field] = value
+                p, report = self.run_report('inventory')
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.assertFalse(report['strict_pass'])
+                self.assertEqual(report['schema_unknown_debt_cases'], 1)
+
+    def test_unverified_or_mismatched_evidence_never_qualifies(self):
+        for field, value in (('correctness', 'unverified'), ('consumption', 'unverified'),
+                             ('errors', ['bad']), ('internal_failure', True),
+                             ('expectation_id', 'wrong'), ('evidence_refs', ['other'])):
+            with self.subTest(field=field):
+                self.prepare()
+                self.results[0][field] = value
+                p, report = self.run_report('inventory')
+                self.assertEqual(p.returncode == 0, field != 'internal_failure')
+                self.assertFalse(report['strict_pass'])
+        self.prepare()
+        self.manifest['cases'][0]['provenance'] = 'unresolved'
+        p, report = self.run_report('inventory')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertFalse(report['strict_pass'])
+
+    def test_invalid_or_unmatched_descriptors_do_not_qualify(self):
+        for field, value in (('kind', 'syntax'), ('raw_pointer', '/missing'),
+                             ('source_span', {'start': True, 'end': 1, 'unit': 'utf8_bytes'}),
+                             ('source_span', {'start': 1, 'end': 0, 'unit': 'utf8_bytes'}),
+                             ('scope_id', '')):
+            with self.subTest(field=field):
+                self.prepare()
+                self.results[0]['schema_unknowns'][0][field] = value
+                p, report = self.run_report('inventory')
+                self.assertTrue(p.returncode != 0 or not report['strict_pass'])
+        self.prepare()
+        self.results[0]['schema_unknowns'][0]['scope_id'] = 'different'
+        p, report = self.run_report('inventory')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertFalse(report['strict_pass'])
+
+    def test_duplicate_unhashed_or_unjustified_unknown_rejected(self):
+        self.prepare()
+        self.results[0]['schema_unknowns'].append(dict(self.results[0]['schema_unknowns'][0]))
+        p, _ = self.run_report('inventory')
+        self.assertNotEqual(p.returncode, 0)
+        self.prepare()
+        self.manifest['source_files']['review.txt'] = '0' * 64
+        p, _ = self.run_report('inventory')
+        self.assertNotEqual(p.returncode, 0)
+        self.prepare()
+        del self.manifest['cases'][0]['schema_unknown_expectations']
+        p, report = self.run_report('inventory')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertFalse(report['strict_pass'])
+
+    def test_review_reference_and_both_descriptor_lists_are_required(self):
+        self.prepare()
+        self.manifest['cases'][0]['schema_unknown_expectations']['parse']['review_evidence_ref'] = 'missing'
+        p, _ = self.run_report('inventory')
+        self.assertNotEqual(p.returncode, 0)
+        self.prepare()
+        del self.results[0]['schema_unknowns']
+        p, report = self.run_report('inventory')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(report['schema_unknown_debt_cases'], 1)
+        self.assertFalse(report['strict_pass'])
+
+    def test_field_binding_and_pointer_escapes(self):
+        self.prepare()
+        expectation = self.manifest['cases'][0]['schema_unknown_expectations']['parse']
+        expectation['expected_raw_result']['binding/name'] = None
+        self.results[0]['raw_result']['binding/name'] = None
+        expectation['unknowns'][0].update(kind='field_binding', raw_pointer='/binding~1name')
+        self.results[0]['schema_unknowns'][0].update(kind='field_binding', raw_pointer='/binding~1name')
+        p, report = self.run_report()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertTrue(report['support_complete'])
+        self.results[0]['schema_unknowns'][0]['raw_pointer'] = '/binding~2name'
+        p, _ = self.run_report('inventory')
+        self.assertNotEqual(p.returncode, 0)
+
+    def test_controls_cannot_use_unknown_policy(self):
+        self.prepare()
+        self.manifest['cases'][0].update(classification='control', classification_evidence='review',
+                                         expected_errors=[], expected_expression_incomplete=False)
+        p, report = self.run_report('inventory')
+        self.assertTrue(p.returncode != 0 or not report['strict_pass'])
+
+
 if __name__ == '__main__':
     unittest.main()
