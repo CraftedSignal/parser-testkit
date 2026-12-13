@@ -30,6 +30,29 @@ def read_json(data):
                       parse_constant=lambda x: (_ for _ in ()).throw(ValueError('invalid JSON constant')))
 
 
+class NumberToken:
+    def __init__(self, value):
+        self.value = value
+
+
+def read_lossless(data):
+    return json.loads(data, object_pairs_hook=no_duplicates, parse_int=NumberToken,
+                      parse_float=NumberToken,
+                      parse_constant=lambda x: (_ for _ in ()).throw(ValueError('invalid JSON constant')))
+
+
+def same_json(a, b):
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, NumberToken):
+        return a.value == b.value
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(same_json(a[k], b[k]) for k in a)
+    if isinstance(a, list):
+        return len(a) == len(b) and all(same_json(x, y) for x, y in zip(a, b))
+    return a == b
+
+
 def safe_path(path):
     path = Path(path).absolute()
     require(not any(p.is_symlink() for p in (path, *path.parents)), 'symlink path forbidden')
@@ -115,6 +138,24 @@ def run(args):
         require(output != source and not (output.exists() and source.exists() and output.samefile(source)),
                 'output overlaps source')
         source_paths[name] = source
+    descriptor = manifest.get('projection_expectations')
+    if 'projection_expectations' in manifest:
+        require(isinstance(descriptor, dict) and set(descriptor) == {'format', 'path', 'review_evidence_ref'}
+                and descriptor['format'] == 'case-api-raw-v1', 'invalid projection descriptor')
+        artifact, review = descriptor['path'], descriptor['review_evidence_ref']
+        require(isinstance(artifact, str) and isinstance(review, str) and artifact in sources and review in sources,
+                'projection artifacts must be pinned')
+        protected = [manifest_path, results_path]
+        for case in manifest.get('cases', []):
+            if isinstance(case, dict) and isinstance(case.get('case_id'), str) and ':' in case['case_id']:
+                corpus_name = case['case_id'].rsplit(':', 1)[0]
+                if corpus_name in source_paths:
+                    protected.append(source_paths[corpus_name])
+        for name in (artifact, review):
+            path = source_paths[name]
+            require(all(path != other and not (path.exists() and other.exists() and path.samefile(other))
+                        for other in protected), 'projection artifact overlaps input')
+            protected.append(path)
     # Once every protected path is known safe, a failed run cannot leave an old green report.
     if output.exists():
         require(output.is_file(), 'output must be a file')
@@ -166,8 +207,51 @@ def run(args):
         by_id[cid] = case
         for api in apis:
             expected[(cid, api)] = case
+    eligible = {(cid, api): case for (cid, api), case in expected.items()
+                if case['classification'] == 'query' and api not in case.get('schema_unknown_expectations', {})}
+    projections = {}
+    identity = None
+    if descriptor is not None:
+        artifact, review = descriptor['path'], descriptor['review_evidence_ref']
+        corpus_paths = [source_paths[c['case_id'].rsplit(':', 1)[0]] for c in cases]
+        for name in (artifact, review):
+            path = source_paths[name]
+            require(all(path != other and not path.samefile(other) for other in corpus_paths),
+                    'projection artifact overlaps corpus')
+        require(eligible, 'projection artifact has no eligible cells')
+        seen_cases, ids = set(), set()
+        for line in source_paths[artifact].read_text(encoding='utf-8').splitlines():
+            require(line.strip(), 'blank projection row')
+            item = read_lossless(line)
+            require(isinstance(item, dict), 'invalid projection row')
+            cid = item.get('case_id')
+            require(isinstance(cid, str) and cid in by_id and cid not in seen_cases, 'extra or duplicate projection case')
+            seen_cases.add(cid)
+            case = by_id[cid]
+            require(item.get('input_sha256') == case['input_sha256'], 'projection hash mismatch')
+            if 'query' in item:
+                require(isinstance(item['query'], str) and digest(item['query'].encode('utf-8')) == case['input_sha256'],
+                        'projection query hash mismatch')
+            for field in ('classification', 'provenance'):
+                require(field not in item or item[field] == case[field], 'projection metadata conflict')
+            api_map = item.get('expectations')
+            require(isinstance(api_map, dict) and api_map, 'invalid projection APIs')
+            for api, value in api_map.items():
+                key = (cid, api)
+                require(key in eligible and isinstance(value, dict) and set(value) == {'expectation_id', 'expected_raw_result'}
+                        and string(value['expectation_id']) and value['expectation_id'] not in ids
+                        and value['expected_raw_result'] is not None, 'invalid projection cell')
+                ids.add(value['expectation_id'])
+                projections[key] = value
+        require(set(projections) == set(eligible), 'incomplete projection matrix')
+        identity = {'format': descriptor['format'], 'path': artifact, 'sha256': sources[artifact],
+                    'review_evidence_ref': review, 'review_sha256': sources[review]}
+    lossless_manifest = read_lossless(raw_manifest)
+    lossless_cases = {c['case_id']: c for c in lossless_manifest['cases']}
+    raw_results = results_path.read_bytes()
     observed = {}
-    for line in results_path.read_text(encoding='utf-8').splitlines():
+    lossless_observed = {}
+    for line in raw_results.decode('utf-8').splitlines():
         require(line.strip(), 'blank result row')
         row = read_json(line)
         require(isinstance(row, dict), 'invalid result')
@@ -188,12 +272,16 @@ def run(args):
         if 'schema_unknowns' in row:
             unknowns(row['schema_unknowns'], row['raw_result'])
         observed[key] = row
+        lossless_observed[key] = read_lossless(line)
     require(set(observed) == set(expected), 'missing results')
     failures = set()
     unknown_cases, qualified_cases, unknown_debt = set(), set(), set()
     categories = {key: set() for key in ('diagnostic_cases', 'incomplete_cases', 'internal_failures',
                                          'unresolved_classifications', 'unresolved_provenance',
                                          'consumption_unverified', 'semantics_unverified')}
+    projection_failures = []
+    matched = compared = missing = binding = native_failed = 0
+    projection_debt = set()
     for (cid, api), row in observed.items():
         case = expected[(cid, api)]
         control = case['classification'] == 'control'
@@ -203,8 +291,6 @@ def run(args):
         if case['classification'] == 'unresolved': categories['unresolved_classifications'].add(cid)
         if case['provenance'] == 'unresolved': categories['unresolved_provenance'].add(cid)
         if row['consumption'] != 'verified': categories['consumption_unverified'].add(cid)
-        if row['correctness'] != 'verified' or not row['expectation_id'] or not row['evidence_refs']:
-            categories['semantics_unverified'].add(cid)
         extension = case.get('schema_unknown_expectations', {}).get(api)
         actual = row.get('schema_unknowns')
         has_unknowns = extension is not None or actual is not None
@@ -213,9 +299,35 @@ def run(args):
                          row['consumption'] == 'verified' and row['correctness'] == 'verified' and
                          row['expectation_id'] == extension['expectation_id'] and
                          extension['review_evidence_ref'] in row['evidence_refs'] and
-                         canonical(row['raw_result']) == canonical(extension['expected_raw_result']) and
+                         same_json(lossless_observed[(cid, api)]['raw_result'],
+                                   lossless_cases[cid]['schema_unknown_expectations'][api]['expected_raw_result']) and
                          unknowns(actual, row['raw_result']) == unknowns(extension['unknowns'],
                                                                           extension['expected_raw_result']))
+        if (cid, api) in eligible:
+            projection = projections.get((cid, api))
+            reasons = []
+            if projection is None:
+                missing += 1
+                reasons.append('missing_expectation')
+            else:
+                compared += 1
+                if same_json(lossless_observed[(cid, api)]['raw_result'], projection['expected_raw_result']):
+                    matched += 1
+                else:
+                    reasons.append('mismatch')
+                if row['expectation_id'] is not None and row['expectation_id'] != projection['expectation_id']:
+                    binding += 1
+                    reasons.append('evidence_binding')
+            if row['correctness'] == 'failed':
+                native_failed += 1
+                reasons.append('native_correctness_failed')
+            if reasons:
+                projection_debt.add(cid)
+                categories['semantics_unverified'].add(cid)
+                projection_failures.extend({'case_id': cid, 'input_sha256': case['input_sha256'],
+                                            'api': api, 'reason': reason} for reason in reasons)
+        elif row['correctness'] != 'verified' or not row['expectation_id'] or not row['evidence_refs']:
+            categories['semantics_unverified'].add(cid)
         if has_unknowns:
             unknown_cases.add(cid)
             if qualified:
@@ -237,7 +349,20 @@ def run(args):
               'expected_api_cells': len(expected), 'observed_api_cells': len(observed),
               'integrity_pass': integrity, 'strict_pass': strict, 'support_complete': strict,
               'failure_case_ids': sorted(failures),
-              'policy': 'explicit-schema-unknown-v1',
+              'policy': 'independent-whole-raw-projections-v1',
+              'schema_unknown_policy': 'explicit-schema-unknown-v1',
+              'results_sha256': digest(raw_results), 'verifier_sha256': digest(Path(__file__).read_bytes()),
+              'projection_expectations': identity,
+              'ordinary_query_api_cells': len(eligible), 'projection_expectation_cells': len(projections),
+              'projection_compared_cells': compared, 'projection_matched_cells': matched,
+              'projection_mismatch_cells': sum(x['reason'] == 'mismatch' for x in projection_failures),
+              'projection_missing_expectation_cells': missing, 'projection_evidence_binding_failure_cells': binding,
+              'native_correctness_failed_cells': native_failed, 'projection_unverified_cases': len(projection_debt),
+              'projection_failures': sorted(projection_failures, key=lambda x: (x['case_id'], x['api'], x['reason'])),
+              **{name + '_occurrences': sum(c['classification'] == name for c in cases)
+                 for name in ('query', 'control', 'unresolved')},
+              **{name + '_api_cells': sum(c['classification'] == name for c in expected.values())
+                 for name in ('query', 'control', 'unresolved')},
               'schema_unknown_cases': len(unknown_cases),
               'qualified_schema_unknown_cases': len(qualified_cases - unknown_debt),
               'schema_unknown_debt_cases': len(unknown_debt),
