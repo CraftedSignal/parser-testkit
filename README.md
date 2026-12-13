@@ -43,6 +43,22 @@ The composite action exposes `fuzz-targets`, a compact JSON array for a downstre
     manifest: .github/parser-contract.json
 ```
 
+## Real-query compatibility reports
+
+The verifier compares native parser results against a separately reviewed manifest of corpus occurrences and API calls. It checks pinned source bytes and the tested checkout's `HEAD`, but **source hashes do not prove that the manifest enumerates every query in a source file**. Corpus enumeration requires independent review and adapter tests. Until those exist, a passing report does not establish full corpus coverage.
+
+```sh
+python3 scripts/compatibility_report.py --root /path/to/checkout \
+  --manifest .github/real-query-corpus.json --results compatibility/results.jsonl \
+  --output compatibility/report.json --revision "$(git -C /path/to/checkout rev-parse HEAD)" --gate inventory
+```
+
+The version 1 manifest contains `language`, `source_files` (normalized relative paths mapped to SHA-256), and a nonempty `cases` array. Each case has a unique `case_id` of `source/path:original_index` (zero-based), `input_sha256` for the exact UTF-8 input bytes, `classification` (`query`, `control`, or `unresolved`), `provenance` (`verified` or `unresolved`), and a nonempty unique `apis` array. Optional display names are not identity. Controls also require a nonempty `classification_evidence` string and an `expected_errors` string array and `expected_expression_incomplete` boolean, independently reviewed. Repeated queries are separate occurrences even if their hashes or names match.
+
+The required `--revision` is the externally supplied full 40-character expected checkout commit; the verifier compares it with checkout `HEAD` and each result revision. The corpus manifest does not contain its own commit identity. The JSONL results must contain exactly one row for each manifest case/API pair: `case_id`, `api`, `input_sha256`, `parser_revision`, `errors` (string array), `expression_incomplete` and `expression_present` (booleans), `condition_count` (nonnegative integer), `internal_failure` (boolean), `consumption` and `correctness` (`verified`, `failed`, or `unverified`), `expectation_id` (string or null), `evidence_refs` (string array), and `raw_result` (the complete serialized public result). Retain the JSONL file for offline triage. The verifier checks identity and evidence declarations; independent review must substantiate classification, consumption and correctness. Counts and empty results alone prove neither consumption nor correctness.
+
+The inventory gate requires the exact declared case/API results and no internal failures; ordinary parser diagnostics and incomplete expressions remain reported debt. The strict gate additionally requires resolved classification and provenance, verified consumption and independently supported correctness on every cell, no incomplete query output or query diagnostics, and exact expected errors and incompleteness for controls. At least one query is required. Controls do not contribute query support. Use `--gate strict` for the release-readiness check: it fails while any such debt remains. Structural corruption fails either gate. Paths must be checkout-relative, normalized, and free of symlink components; output must not overwrite an input or source file. Once the output is confirmed separate from the manifest, results, and every declared source, any previous report is removed before validation continues, so a failed run cannot leave a stale green report there. If that safety cannot be established, the output is left untouched; consumers must honor the command exit status.
+
 ## Fuzz artifacts
 
 Run your existing bounded native Go fuzz command, retain its raw log and exit code, and let the original step fail when the command fails. Call collection with `if: always()` so failed and skipped runs remain visible:
