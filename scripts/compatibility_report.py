@@ -140,13 +140,13 @@ def run(args):
         source_paths[name] = source
     descriptor = manifest.get('projection_expectations')
     if 'projection_expectations' in manifest:
-        require(isinstance(descriptor, dict) and set(descriptor) == {'format', 'path', 'review_evidence_ref'}
-                and descriptor['format'] == 'case-api-raw-v1', 'invalid projection descriptor')
-        artifact, review = descriptor['path'], descriptor['review_evidence_ref']
+        require(isinstance(descriptor, dict), 'invalid projection descriptor')
+        artifact, review = descriptor.get('path'), descriptor.get('review_evidence_ref')
         require(isinstance(artifact, str) and isinstance(review, str) and artifact in sources and review in sources,
                 'projection artifacts must be pinned')
         protected = [manifest_path, results_path]
-        for case in manifest.get('cases', []):
+        raw_cases = manifest.get('cases')
+        for case in raw_cases if isinstance(raw_cases, list) else []:
             if isinstance(case, dict) and isinstance(case.get('case_id'), str) and ':' in case['case_id']:
                 corpus_name = case['case_id'].rsplit(':', 1)[0]
                 if corpus_name in source_paths:
@@ -160,6 +160,9 @@ def run(args):
     if output.exists():
         require(output.is_file(), 'output must be a file')
         output.unlink()
+    if 'projection_expectations' in manifest:
+        require(set(descriptor) == {'format', 'path', 'review_evidence_ref'}
+                and descriptor['format'] == 'case-api-raw-v1', 'invalid projection descriptor')
     require(type(manifest.get('schema_version')) is int and manifest['schema_version'] == 1
             and string(manifest.get('language')), 'invalid manifest')
     require(results_path.is_file(), 'results missing')

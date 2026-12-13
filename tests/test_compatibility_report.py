@@ -153,6 +153,47 @@ class CompatibilityReportTests(unittest.TestCase):
         self.assertEqual(artifact.read_bytes(), before)
         self.assertTrue((self.root / 'alias').exists())
 
+    def test_invalid_descriptor_invalidates_safe_stale_report(self):
+        for change in ({'format': 'unknown'}, {'extra': 'invalid'}):
+            with self.subTest(change=change):
+                self.with_projections = True
+                p, report = self.run_report()
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.assertTrue(report['strict_pass'])
+                self.with_projections = False
+                self.manifest['projection_expectations'].update(change)
+                p, report = self.run_report('inventory')
+                self.assertNotEqual(p.returncode, 0)
+                self.assertIsNone(report)
+
+    def test_malformed_cases_is_controlled_structural_failure(self):
+        p, _ = self.run_report()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.with_projections = False
+        for value in (None, 42, {'not': 'a list'}, 'invalid'):
+            with self.subTest(value=value):
+                self.manifest['cases'] = value
+                p, report = self.run_report('inventory')
+                self.assertNotEqual(p.returncode, 0)
+                self.assertNotIn('Traceback', p.stderr)
+                self.assertIsNone(report)
+
+    def test_unsafe_output_preserved_with_invalid_descriptor(self):
+        p, _ = self.run_report()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.with_projections = False
+        self.manifest['projection_expectations']['format'] = 'invalid'
+        artifact = self.root / 'expectations.jsonl'
+        before = artifact.read_bytes()
+        (self.root / 'artifact-hardlink').hardlink_to(artifact)
+        (self.root / 'artifact-symlink').symlink_to(artifact)
+        for output in ('expectations.jsonl', 'artifact-hardlink', 'artifact-symlink'):
+            with self.subTest(output=output):
+                p, _ = self.run_report('inventory', output=output)
+                self.assertNotEqual(p.returncode, 0)
+                self.assertEqual(artifact.read_bytes(), before)
+                self.assertTrue((self.root / output).exists())
+
     def test_projection_descriptor_and_path_corruption(self):
         p, _ = self.run_report()
         self.assertEqual(p.returncode, 0, p.stderr)
