@@ -154,6 +154,19 @@ class CompatibilityReportTests(unittest.TestCase):
         self.assertNotEqual(p.returncode, 0)
         self.assertFalse((self.root / 'report.json').exists())
 
+    def test_invalid_manifest_metadata_invalidates_previous_report(self):
+        for field, invalid in (('language', ''), ('schema_version', 2)):
+            with self.subTest(field=field):
+                original = self.manifest[field]
+                p, report = self.run_report()
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.assertTrue(report['support_complete'])
+                self.manifest[field] = invalid
+                p, report = self.run_report()
+                self.assertNotEqual(p.returncode, 0)
+                self.assertIsNone(report)
+                self.manifest[field] = original
+
     def test_external_revision_must_match_checkout_and_results(self):
         p, report = self.run_report()
         self.assertEqual(p.returncode, 0, p.stderr)

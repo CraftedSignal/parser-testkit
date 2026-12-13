@@ -69,8 +69,7 @@ def run(args):
             'output overlaps input')
     raw_manifest = manifest_path.read_bytes()
     manifest = read_json(raw_manifest)
-    require(isinstance(manifest, dict) and type(manifest.get('schema_version')) is int
-            and manifest['schema_version'] == 1 and string(manifest.get('language')), 'invalid manifest')
+    require(isinstance(manifest, dict), 'invalid manifest')
     sources = manifest.get('source_files')
     require(isinstance(sources, dict) and sources, 'source files missing')
     source_paths = {}
@@ -83,6 +82,8 @@ def run(args):
     if output.exists():
         require(output.is_file(), 'output must be a file')
         output.unlink()
+    require(type(manifest.get('schema_version')) is int and manifest['schema_version'] == 1
+            and string(manifest.get('language')), 'invalid manifest')
     require(results_path.is_file(), 'results missing')
     revision = args.revision
     require(isinstance(revision, str) and REV.fullmatch(revision), 'invalid revision')
